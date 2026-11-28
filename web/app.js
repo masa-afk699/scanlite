@@ -8,7 +8,8 @@ import * as save from './save.js';
 import { sharpness, BLURRY_BELOW } from './sharp.js';
 
 // 新しく取り込んだページの標準設定
-const DEFAULTS = { rotation: 0, filter: 'color', crop: 'auto', half: null, deskew: true, fingers: true, denoise: true, evenColor: true, moire: false, dewarp: true };
+// 色は既定でグレースケール（v44〜）。カラーなどには「範囲・補正」や「まとめて設定」で切り替えられる。
+const DEFAULTS = { rotation: 0, filter: 'gray', crop: 'auto', half: null, deskew: true, fingers: true, denoise: true, evenColor: true, moire: false, dewarp: true };
 // PC・スマホの画面を撮るとき: 紙向けの補正は使わず、モアレ除去と画面向けの色補正にする
 const SCREEN_DEFAULTS = { ...DEFAULTS, filter: 'screen', deskew: false, fingers: false, denoise: false, evenColor: false, moire: true };
 const FILTERS = { color: 'カラー', gray: 'グレースケール', bw: '白黒', screen: '画面向け', none: '補正なし' };
@@ -148,6 +149,13 @@ const prefs = {
   get(k, d) { try { const v = localStorage.getItem('scanlite.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('scanlite.' + k, JSON.stringify(v)); } catch {} },
 };
+// v44 で色の既定をグレースケールに変えた。以前に「全ページに適用」で保存した色（多くはカラー）は
+// 一度だけ消して新しい既定に合わせる。この後にユーザーが選び直した色はそのまま使う。
+if (!prefs.get('grayDefault', false)) {
+  const saved = prefs.get('defaults', {});
+  if (saved && 'filter' in saved) { delete saved.filter; prefs.set('defaults', saved); }
+  prefs.set('grayDefault', true);
+}
 let mode = prefs.get('mode', 'book');
 
 // ---------- 処理待ちの表示 ----------
