@@ -468,19 +468,34 @@ function paperBackground(d, W, H) {
   for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
     const x0 = gx * G, y0 = gy * G, x1 = Math.min(W, x0 + G), y1 = Math.min(H, y0 + G);
     hist.fill(0); let cnt = 0;
-    // 1画素おきに調べる（紙の明るさを知るには十分で、4倍速い）
-    for (let y = y0; y < y1; y += 2) for (let x = x0, i = (y * W + x0) * 4; x < x1; x += 2, i += 8) { hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 10]++; cnt++; }
+    // 1画素おきに調べる（紙の明るさを知るには十分で、4倍速い）。
+    // 真っ白な画素（紙の外・行をずらしたすき間を白で埋めた所）は紙の明るさに使わない。
+    // 暗めに写った紙の区画にこの白が少し入ると、区画が真っ白に見え、閉じる処理で周りへ広がって
+    // 紙の明るさを高く見誤る（そこの紙と文字が黒くなり、端のかたまりとして文字ごと消されていた）
+    const white = i => d[i] >= 254 && d[i + 1] >= 254 && d[i + 2] >= 254;
+    let whitish = 0;
+    for (let y = y0; y < y1; y += 2) for (let x = x0, i = (y * W + x0) * 4; x < x1; x += 2, i += 8) {
+      if (d[i] >= 240 && d[i + 1] >= 240 && d[i + 2] >= 240) { whitish++; if (white(i)) continue; }
+      hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 10]++; cnt++;
+    }
+    const c = gy * gw + gx;
+    // 紙の外を白で塗った所（whitenOutside）は紙の明るさに使わない（影になった紙の縁が灰色に残るので）
+    let lo = 0; while (lo < 63 && !hist[lo]) lo++;
+    if (!cnt || lo >= 62) { ch[0][c] = ch[1][c] = ch[2][c] = 0; continue; }
+    // 暗めに写った紙（画面に映した紙面・薄暗い部屋）の区画に、白で埋めた所との境目（白と紙の中間の明るさ）が
+    // 入っているときも、その区画は使わず周りの紙の明るさで埋める（紙の大半が白より大きく暗いとき）
+    if (whitish) {
+      let acc = 0, med = 0; for (; med < 63; med++) { acc += hist[med]; if (acc * 2 >= cnt) break; }
+      if (med * 4 < 170) { ch[0][c] = ch[1][c] = ch[2][c] = 0; continue; }
+    }
     // 明るいほうから1割の画素（紙）の平均の色
     let acc = 0, t = 63; for (; t > 0; t--) { acc += hist[t]; if (acc >= cnt * 0.1) break; }
     let r = 0, g = 0, b = 0, m = 0;
     for (let y = y0; y < y1; y += 2) for (let x = x0, i = (y * W + x0) * 4; x < x1; x += 2, i += 8) {
-      if (((d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 10) < t) continue;
+      if (white(i) || ((d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 10) < t) continue;
       r += d[i]; g += d[i + 1]; b += d[i + 2]; m++;
     }
-    const c = gy * gw + gx; ch[0][c] = r / m; ch[1][c] = g / m; ch[2][c] = b / m;
-    // 紙の外を白で塗った所（whitenOutside）は紙の明るさに使わない（影になった紙の縁が灰色に残るので）
-    let lo = 0; while (lo < 63 && !hist[lo]) lo++;
-    if (lo >= 62) ch[0][c] = ch[1][c] = ch[2][c] = 0;
+    ch[0][c] = r / m; ch[1][c] = g / m; ch[2][c] = b / m;
   }
   // 1次元の最大値・最小値（半径 R）を横・縦にかける
   const R = Math.max(3, Math.round(Math.max(gw, gh) * 0.05)), tmp = new Float32Array(n);
@@ -1039,7 +1054,8 @@ function cleanDocument(d, W, H, { binarize, fine = false }) {
   }
   // ページの端にかかった暗いかたまり（影になった指・のどの奥・本の外の机など）を消す。
   // 文字は端に接しないので、端に接していて文字より大きく、中まで詰まった暗い部分だけを対象にする
-  const big = Math.max(W, H) / 50;
+  const big = Math.max(W, H) / 50, stroke = Math.max(3, Math.round(Math.max(W, H) / 400));
+  let local = null;
   // （点を消してもかたまりの形は変わらないので、さきほどのかたまりをそのまま使う）
   for (const c of comps) {
     if (c.minX > 1 && c.minY > 1 && c.maxX < W - 2 && c.maxY < H - 2) continue;
@@ -1061,11 +1077,50 @@ function cleanDocument(d, W, H, { binarize, fine = false }) {
     for (const p of c.px) { const x = p % W, y = (p - x) / W; if (x <= 1 || x >= W - 2) rowHit.add(y); if (y <= 1 || y >= H - 2) colHit.add(x); }
     cx = rowHit.size; cy = colHit.size;
     if ((!cx || bw > 3 * cx) && (!cy || bh > 3 * cy)) continue;
-    for (const p of c.px) d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = 255;
+    // 消すのは影・机などの「太い」部分だけ。影に字がくっついて1つのかたまりになっていることがある
+    // （画面や紙の端の影・うす暗いもやに行末の字が触れているとき）。かたまりごと消すと字まで消えるので、
+    // 字の線より太い所（開く処理で残る所）とその縁だけを白にする。うすい影の中にある字（影より
+    // はっきり濃い所）は残す
+    if (!local) local = boxBlur(Y2, W, H, stroke * 4);
+    for (const p of solidPart(c, W, H, stroke)) {
+      if (Y2[p] < 170 && Y2[p] < local[p] - 40) continue;
+      d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = 255;
+    }
   }
   // 線の判定は薄いグレーも含める（かすれた縁の線も消せるように）
   for (let p = 0; p < dark.length; p++) dark[p] = d[p * 4] < 235 || d[p * 4 + 1] < 235 || d[p * 4 + 2] < 235 ? 1 : 0;
   removeEdgeLines(d, W, H, dark);
+}
+
+// かたまり c のうち、太さが 2r+1 画素より太い所（字の線は入らない）と、その縁 r/2 画素の画素を返す。
+// 「開く」処理（縮めてから広げる）を、かたまりを囲む四角の中で積分画像を使って行う
+function solidPart(c, W, H, r) {
+  const x0 = c.minX, y0 = c.minY, bw = c.maxX - x0 + 1, bh = c.maxY - y0 + 1, w1 = bw + 1;
+  const m = new Uint8Array(bw * bh);
+  for (const p of c.px) { const x = p % W, y = (p - x) / W; m[(y - y0) * bw + x - x0] = 1; }
+  const integ = a => {
+    const I = new Int32Array(w1 * (bh + 1));
+    for (let y = 0; y < bh; y++) { let rs = 0; for (let x = 0; x < bw; x++) { rs += a[y * bw + x]; I[(y + 1) * w1 + x + 1] = I[y * w1 + x + 1] + rs; } }
+    return (xa, ya, xb, yb) => {
+      xa = Math.max(0, xa); ya = Math.max(0, ya); xb = Math.min(bw, xb); yb = Math.min(bh, yb);
+      return I[yb * w1 + xb] - I[ya * w1 + xb] - I[yb * w1 + xa] + I[ya * w1 + xa];
+    };
+  };
+  // 縮める: 周り (2r+1)^2 がすべてかたまりの画素（画像の外は「かたまり」とみなす。
+  // 端に接する影が端の所だけ細く残らないように）
+  const inM = integ(m), full = (2 * r + 1) ** 2, core = new Uint8Array(bw * bh);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    if (!m[y * bw + x]) continue;
+    const xa = x - r, ya = y - r, xb = x + r + 1, yb = y + r + 1;
+    const inImage = (Math.min(xb, W - x0) - Math.max(xa, -x0)) * (Math.min(yb, H - y0) - Math.max(ya, -y0));
+    if (inM(xa, ya, xb, yb) + (full - inImage) >= full) core[y * bw + x] = 1;
+  }
+  // 広げる: 芯から r + r/2 画素以内のかたまりの画素
+  const inC = integ(core), g = r + Math.ceil(r / 2), out = [];
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    if (m[y * bw + x] && inC(x - g, y - g, x + g + 1, y + g + 1) > 0) out.push((y + y0) * W + x + x0);
+  }
+  return out;
 }
 
 // ページの縁に沿った長い線（元の紙の端・とじ目・画面の枠）を消す
